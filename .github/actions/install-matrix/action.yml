@@ -24,6 +24,13 @@ runs:
         path: .port-artifacts
         run-id: ${{ inputs.artifact-run-id || github.run_id }}
         github-token: ${{ inputs.token }}
+    - name: Install macOS source-build prerequisites
+      if: inputs.platform == 'darwin'
+      shell: bash
+      run: |
+        for formula in autoconf automake libtool; do
+          brew list --versions "$formula" >/dev/null || brew install "$formula"
+        done
     - name: Run generic install matrix
       if: inputs.platform != 'openharmony'
       shell: bash

@@ -37,6 +37,15 @@ test('generic bin validation accepts string and object manifests and rejects mis
   assert.throws(() => validateBins({ name: '@scope/demo', bin: { missing: 'missing.js' } }, project), /Missing installed bin/);
 });
 
+test('macOS generic install provides the documented Autotools prerequisites', async () => {
+  const { readFileSync } = await import('node:fs');
+  const action = readFileSync('.github/actions/install-matrix/action.yml', 'utf8');
+  const prerequisites = action.slice(action.indexOf('- name: Install macOS source-build prerequisites'), action.indexOf('- name: Run generic install matrix\n'));
+  assert.match(prerequisites, /if: inputs\.platform == 'darwin'/);
+  for (const formula of ['autoconf', 'automake', 'libtool']) assert.match(prerequisites, new RegExp(formula));
+  assert.match(prerequisites, /brew list --versions "\$formula" >\/dev\/null \|\| brew install "\$formula"/);
+});
+
 test('OpenHarmony generic install uses the image compatibility setup', async () => {
   const { readFileSync } = await import('node:fs');
   const action = readFileSync('.github/actions/install-matrix/action.yml', 'utf8');
