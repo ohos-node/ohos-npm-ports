@@ -1,0 +1,12 @@
+--- a/lib/jq.js
++++ b/lib/jq.js
+@@ -1,4 +1,8 @@
+-const nativeJq = require('bindings')('jq-node-bindings')
++// OpenHarmony loads the binding built from source and bundled in this package.
++// Other platforms keep the upstream node-gyp output resolved by `bindings`.
++const nativeJq = process.platform === 'openharmony'
++  ? require('../prebuilds/openharmony-arm64/jq-node-bindings.node')
++  : require('bindings')('jq-node-bindings')
+ nativeJq.setCacheSize(1000)
+
+ const formatFilter = (filter, {enableEnv = false} = {}) => {

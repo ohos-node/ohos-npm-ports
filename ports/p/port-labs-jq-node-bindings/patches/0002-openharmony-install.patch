@@ -1,0 +1,42 @@
+--- /dev/null
++++ b/scripts/install.js
+@@ -0,0 +1,39 @@
++'use strict';
++
++// OpenHarmony uses the binding built from source and shipped with the package.
++// Linux and macOS retain the upstream node-gyp source build. Upstream does not
++// publish the Windows jq library expected by binding.gyp, so installation stays
++// non-failing on win32 instead of invoking an impossible link step.
++const { existsSync } = require('node:fs');
++const { join } = require('node:path');
++const { spawnSync } = require('node:child_process');
++
++const root = join(__dirname, '..');
++const prebuild = join(root, 'prebuilds', 'openharmony-arm64', 'jq-node-bindings.node');
++
++if (process.platform === 'openharmony') {
++  if (!existsSync(prebuild)) {
++    throw new Error(`Missing OpenHarmony native binding: ${prebuild}`);
++  }
++  process.exit(0);
++}
++
++if (process.platform === 'win32') {
++  const sourceLibrary = join(root, 'deps', 'jq', 'build', 'Release', 'libjq.lib');
++  if (!existsSync(sourceLibrary)) {
++    process.stderr.write('jq-node-bindings: skipping Windows build because the upstream tarball does not publish deps/jq/build/Release/libjq.lib\n');
++    process.exit(0);
++  }
++  process.exit(runNodeGyp(root));
++}
++
++process.exit(runNodeGyp(root));
++
++function runNodeGyp(cwd) {
++  const nodeGyp = process.env.npm_config_node_gyp;
++  const result = nodeGyp
++    ? spawnSync(process.execPath, [nodeGyp, 'rebuild'], { cwd, stdio: 'inherit' })
++    : spawnSync('node-gyp', ['rebuild'], { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
++  if (result.error) throw result.error;
++  return result.status ?? 1;
++}

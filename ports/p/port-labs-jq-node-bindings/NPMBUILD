@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+pkgname="port-labs-jq-node-bindings"
+upstream="@port-labs/jq-node-bindings"
+version="1.0.7"
+revision=1
+source="https://registry.npmjs.org/@port-labs/jq-node-bindings/-/jq-node-bindings-${version}.tgz"
+sha256="d9e2a8240f230c32a4e373cb7c3eaa55d35561c3942e18c8aafe0ed4945dfbed"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+prebuild_rel="prebuilds/openharmony-arm64/jq-node-bindings.node"
+
+prepare() {
+  # The bundled jq and oniguruma sources use their upstream autotools configure.
+  brew install -y autoconf automake libtool
+  extract_source "$package_dir"
+  extract_source "$source_dir"
+}
+
+build() {
+  local node_source_library
+  cd "$source_dir"
+
+  # Install the build and test dependencies without running upstream lifecycle
+  # scripts; the native addon is built explicitly below.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$source_dir/node_modules/.bin:$PATH"
+
+  # Compile the bundled jq and oniguruma static libraries and the N-API addon
+  # with the container's OpenHarmony arm64 toolchain.
+  node-gyp rebuild --jobs=max
+  test -s build/Release/jq-node-bindings.node
+
+  # Exercise the complete upstream Jest suite against the freshly built addon.
+  npm test -- --runInBand
+
+  # Stage the stripped OpenHarmony addon in a pristine extracted package copy
+  # so upstream build artifacts cannot leak into the published tarball.
+  mkdir -p "$package_dir/$(dirname "$prebuild_rel")"
+  cp build/Release/jq-node-bindings.node "$package_dir/$prebuild_rel"
+  llvm-strip --strip-all "$package_dir/$prebuild_rel"
+  chmod 0644 "$package_dir/$prebuild_rel"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-install.patch"
+  grep -q "process.platform === 'openharmony'" lib/jq.js
+  grep -q 'prebuilds/openharmony-arm64/jq-node-bindings.node' lib/jq.js
+  test -f scripts/install.js
+  node --check lib/jq.js
+  node --check scripts/install.js
+
+  # The upstream npm tarball uses a leading "v" in package.json version. Set
+  # the bare upstream version expected by normalize and route installs through
+  # the OpenHarmony-aware installer while keeping source builds on Linux/macOS.
+  manifest_remove_script package.json prepack
+  node - "$version" <<'NODE'
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.version === `v${version}`) pkg.version = version;
+if (pkg.version !== version) throw new Error(`unexpected upstream version: ${pkg.version}`);
+if (pkg.scripts?.install !== 'node-gyp rebuild') {
+  throw new Error(`unexpected upstream install script: ${pkg.scripts?.install}`);
+}
+pkg.scripts.install = 'node scripts/install.js';
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node_source_library="deps/jq/build/Release/libjq.lib"
+  test ! -e "$node_source_library"
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const version = process.argv[2];
+const pkg = require('./package.json');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.scripts.install, 'node scripts/install.js');
+assert.equal(pkg.scripts.prepack, undefined);
+assert.ok(pkg.dependencies.bindings);
+assert.ok(pkg.dependencies['node-addon-api']);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_rel"
+  test ! -L "$prebuild_rel"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e reports
+  test -f scripts/install.js
+  test -f binding.gyp
+  test -f configure
+  test -f util/configure.js
+  test -f deps/jq/configure.ac
+
+  for file in lib/index.js lib/jq.js lib/template.js lib/templateAsync.js scripts/install.js; do
+    node --check "$file"
+  done
+  grep -q "process.platform === 'openharmony'" lib/jq.js
+  grep -q 'prebuilds/openharmony-arm64/jq-node-bindings.node' lib/jq.js
+  grep -q 'node-gyp' scripts/install.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = require('./package.json');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.scripts.install, 'node scripts/install.js');
+assert.equal(pkg.scripts.prepack, undefined);
+assert.ok(pkg.dependencies.bindings);
+assert.ok(pkg.dependencies['node-addon-api']);
+
+const binary = fs.readFileSync('prebuilds/openharmony-arm64/jq-node-bindings.node');
+assert.ok(binary.length > 0, 'OpenHarmony binding is empty');
+assert.ok(binary.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding is not ELF');
+assert.equal(binary[4], 2, 'binding must be 64-bit ELF');
+assert.equal(binary[5], 1, 'binding must be little-endian ELF');
+assert.equal(binary.readUInt16LE(18), 183, 'binding must target AArch64');
+NODE
+
+  npm pack --dry-run --ignore-scripts --json >"$build_dir/pack-files.json"
+  node - "$build_dir/pack-files.json" <<'NODE'
+const fs = require('node:fs');
+const result = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const files = new Set(result[0].files.map((entry) => entry.path));
+for (const required of [
+  'lib/jq.js',
+  'scripts/install.js',
+  'configure',
+  'binding.gyp',
+  'prebuilds/openharmony-arm64/jq-node-bindings.node',
+]) {
+  if (!files.has(required)) throw new Error(`published package is missing ${required}`);
+}
+if ([...files].some((file) => file.startsWith('build/'))) {
+  throw new Error('published package must not contain intermediate build files');
+}
+NODE
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const jq = require('./lib');
+assert.equal(jq.exec({ foo: 'bar' }, '.foo'), 'bar');
+assert.equal(jq.exec({ name: 'svc-1' }, '.name | gsub("[0-9]"; "#")'), 'svc-#');
+assert.deepEqual(jq.exec({ nums: [1, 2, 3] }, '{sum: (.nums | add)}'), { sum: 6 });
+assert.equal(jq.renderRecursively({ foo: 'bar' }, '{{.foo}}'), 'bar');
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file.endsWith('/prebuilds/openharmony-arm64/jq-node-bindings.node')),
+  `OpenHarmony prebuild was not loaded: ${shared.join(', ')}`,
+);
+(async () => {
+  assert.deepEqual(await jq.execAsync({ items: [1, 2, 3] }, '.items | map(. * 2)'), [2, 4, 6]);
+  assert.deepEqual(
+    await jq.renderRecursivelyAsync({ foo: 'bar' }, { key: '{{.foo | ascii_upcase}}' }),
+    { key: 'BAR' },
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
