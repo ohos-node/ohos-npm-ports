@@ -1,0 +1,100 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -13,4 +13,4 @@
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_env = "ohos"))]
+ pub mod linux;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_env = "ohos"))]
+ pub use linux::*;
+@@ -35,6 +35,11 @@
+ fn node_platform_name() -> &'static str {
++  // Rust's OpenHarmony target reports target_os = "linux" with
++  // target_env = "ohos", while Node reports process.platform = "openharmony".
++  if cfg!(target_env = "ohos") {
++    return "openharmony";
++  }
+   match std::env::consts::OS {
+     "macos" => "darwin",
+     "windows" => "win32",
+     other => other,
+   }
+@@ -53,3 +58,3 @@
+ pub fn get_platform_capabilities() -> PlatformCapabilities {
+-  #[cfg(target_os = "linux")]
++  #[cfg(any(target_os = "linux", target_env = "ohos"))]
+   let linux_capabilities = linux::get_linux_platform_capabilities();
+@@ -60,31 +65,31 @@
+     decode_audio: true,
+     decode_audio_sync: true,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_env = "ohos"))]
+     application_listing: linux_capabilities.application_listing,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+     application_listing: true,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_env = "ohos"))]
+     application_lookup: linux_capabilities.application_lookup,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+     application_lookup: true,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_env = "ohos"))]
+     application_list_events: linux_capabilities.application_list_events,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+     application_list_events: true,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_env = "ohos"))]
+     application_state_events: linux_capabilities.application_state_events,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+     application_state_events: true,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_env = "ohos"))]
+     microphone_state: linux_capabilities.microphone_state,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+     microphone_state: true,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_env = "ohos"))]
+     tap_audio: linux_capabilities.tap_audio,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+     tap_audio: true,
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_env = "ohos"))]
+     tap_global_audio: linux_capabilities.tap_global_audio,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_env = "ohos")))]
+     tap_global_audio: true,
+   }
+ }
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53,2 +53,2 @@
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(any(target_os = "linux", target_env = "ohos"))'.dependencies]
+ libc = "0.2"
+--- a/src/linux/mod.rs
++++ b/src/linux/mod.rs
+@@ -104,11 +104,16 @@
+ fn linux_backend_error(feature: &str, detail: impl AsRef<str>) -> Error {
+   let detail = detail.as_ref().trim();
++  let platform = if cfg!(target_env = "ohos") {
++    "OpenHarmony"
++  } else {
++    "Linux"
++  };
+   let message = if detail.is_empty() {
+     format!(
+-      "{feature} requires PulseAudio-compatible tooling on Linux (pactl, ffmpeg, and an available Pulse server)."
++      "{feature} requires PulseAudio-compatible tooling on {platform} (pactl, ffmpeg, and an available Pulse server)."
+     )
+   } else {
+     format!(
+-      "{feature} requires PulseAudio-compatible tooling on Linux (pactl, ffmpeg, and an available Pulse server). {detail}"
++      "{feature} requires PulseAudio-compatible tooling on {platform} (pactl, ffmpeg, and an available Pulse server). {detail}"
+     )
+   };

@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+pkgname="recappi-sdk"
+upstream="@recappi/sdk"
+version="1.2.1"
+revision=1
+source="https://registry.npmjs.org/@recappi/sdk/-/sdk-${version}.tgz"
+sha256="8921faa2496b89ff104d534c012d0ffe6e82ef1178792d715924f57d4e96efd6"
+resource "upstream_source" \
+  "https://codeload.github.com/Recappi/sdk/tar.gz/refs/tags/v${version}" \
+  "0e314e3badf4d1090bf146cf208601776baf4c121616e9805b0885e80c0e8b01"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="recording.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball ships the loader and WAV helper only; build the native
+  # N-API addon from the matching upstream source tag.
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The container's Harmonybrew Rust host triple is already
+  # aarch64-unknown-linux-ohos. Build the cdylib directly with cargo instead of
+  # invoking @napi-rs/cli, which is not installed for the OpenHarmony host.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-platform.patch"
+  grep -q 'return "openharmony";' src/lib.rs
+  grep -q 'target_env = "ohos"' src/lib.rs
+  cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -f target/release/librecording.so
+
+  cp target/release/librecording.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Upstream's napi-rs 3 loader already selects ./recording.openharmony-arm64.node
+  # when process.platform === 'openharmony', so bundle the binding in the main
+  # package while desktop platforms keep using upstream optional packages.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepare prepack prepublishOnly
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+  node --check index.cjs
+  grep -q "process.platform === 'openharmony'" index.cjs
+  grep -q "./recording.openharmony-arm64.node" index.cjs
+  grep -q "\"$native_binary\"" package.json
+  if grep -q '"packageManager"' package.json; then
+    echo 'packageManager must be removed from package.json' >&2
+    return 1
+  fi
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  node --check index.cjs
+  node --check dist/encode-wav.js
+  grep -q "process.platform === 'openharmony'" index.cjs
+  grep -q "./recording.openharmony-arm64.node" index.cjs
+
+  node - "$native_binary" "$version" <<'JS'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const binary = process.argv[2];
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.main, "index.cjs");
+assert.equal(pkg.type, "module");
+assert.equal(pkg.exports["."], "./index.cjs");
+assert.ok(pkg.exports["./encode-wav"], "encode-wav subpath export must remain");
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), "published files must include the OpenHarmony binding");
+assert.ok(!("packageManager" in pkg), "packageManager must be removed from the published manifest");
+for (const script of ["prepare", "prepack", "prepublishOnly"]) {
+  assert.ok(!(script in (pkg.scripts ?? {})), `${script} script must be removed`);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith("@recappi/sdk-") && range !== version) {
+    throw new Error(`optionalDependencies["${name}"] = ${range}, expected ${version}`);
+  }
+}
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), "binding must be an ELF file");
+assert.equal(header[4], 2, "binding must be a 64-bit ELF file");
+assert.equal(header.readUInt16LE(18), 183, "binding must target AArch64");
+const sdk = require("./index.cjs");
+for (const name of [
+  "decodeAudio",
+  "decodeAudioSync",
+  "getPlatformCapabilities",
+  "ApplicationInfo",
+  "ApplicationListChangedSubscriber",
+  "ApplicationStateChangedSubscriber",
+  "AudioCaptureSession",
+  "ShareableContent",
+]) {
+  assert.ok(name in sdk, `missing public export ${name}`);
+}
+for (const name of [
+  "applications",
+  "applicationWithProcessId",
+  "onApplicationListChanged",
+  "onAppStateChanged",
+  "isUsingMicrophone",
+  "tapAudio",
+  "tapGlobalAudio",
+]) {
+  assert.equal(typeof sdk.ShareableContent[name], "function", `missing ShareableContent.${name}`);
+}
+const capabilities = sdk.getPlatformCapabilities();
+assert.equal(capabilities.platform, "openharmony");
+assert.equal(capabilities.arch, "arm64");
+assert.equal(capabilities.decodeAudio, true);
+assert.equal(capabilities.decodeAudioSync, true);
+JS
+}
